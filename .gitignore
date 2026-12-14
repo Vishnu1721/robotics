@@ -1,0 +1,54 @@
+# --- Secrets: never commit ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+credentials*.json
+
+# --- Python ---
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# --- Local builds (CycloneDDS etc.) ---
+.local/
+
+# --- Vendor SDK clones (versions recorded in sdk/VERSIONS.md; re-fetch with scripts/fetch_sdks.sh) ---
+sdk/*/
+!sdk/README.md
+
+# --- Models / weights / large artifacts ---
+models/*
+!models/README.md
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.ckpt
+*.bin
+*.h5
+*.tflite
+
+# --- Simulation / media outputs ---
+simulation/outputs/
+*.mp4
+*.mov
+*.wav
+logs/
+*.log
+
+# --- OS / editors ---
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Simulation-only CycloneDDS config: binds DDS to the macOS loopback interface (lo0)
+  so no DDS traffic leaves this machine and no physical robot on the LAN can be discovered.
+  Use:  export CYCLONEDDS_URI=file://$PWD/simulation/cyclonedds_lo0.xml
+-->
+<CycloneDDS>
+  <Domain id="any">
+    <General>
+      <Interfaces>
+        <NetworkInterface name="lo0"/>
+      </Interfaces>
+    </General>
+  </Domain>
+</CycloneDDS>

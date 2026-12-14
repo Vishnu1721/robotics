@@ -1,0 +1,7 @@
+name	url	ref	commit	commit_date
+cyclonedds	https://github.com/eclipse-cyclonedds/cyclonedds.git	0.10.2	9995905bce6c4cf9f740d6438bbf7fcfd1c83dfd	2022-08-26
+mujoco	https://github.com/google-deepmind/mujoco.git	main	e9bdd7a06b2baf0ea1382facc61d9f2430effd2a	2026-12-14
+unitree_mujoco	https://github.com/unitreerobotics/unitree_mujoco.git	main	1eb6642e3f3fdfb7fb13a9794fd6a2dd93ea0e7d	2026-09-07
+unitree_ros2	https://github.com/unitreerobotics/unitree_ros2.git	master	668d1ec5a05d1c38d3306bdca7d59f2ba3581a88	2026-07-02
+unitree_sdk2	https://github.com/unitreerobotics/unitree_sdk2.git	main	b7fec6020eb93d4c059a6edf19905e12a75a8d3d	2026-11-19
+unitree_sdk2_python	https://github.com/unitreerobotics/unitree_sdk2_python.git	master	814556d15970dd2ecf1c9984e845ca02ab07e206	2026-09-21

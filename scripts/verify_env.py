@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""Environment verification for the RB Labs humanoid hackathon workspace.
+
+Run:  uv run python scripts/verify_env.py [--json logs/verify_report.json]
+
+Simulation-only: this script never connects to a robot and never sends motor commands.
+DDS checks run on domain 1 bound to loopback (lo0) using a private self-test topic.
+"""
+
+# Note: no `from __future__ import annotations` (cyclonedds IDL types need real annotations).
+import argparse
+import importlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SIM_DOMAIN = 1
+MIN_FREE_GIB = 10.0
+
+
+@dataclass
+class Check:
+    name: str
+    status: str  # PASS | WARN | FAIL | SKIP
+    detail: str = ""
+
+
+@dataclass
+class Report:
+    checks: list[Check] = field(default_factory=list)
+    disk: dict = field(default_factory=dict)
+    remaining: list[str] = field(default_factory=list)
+
+    def add(self, name: str, status: str, detail: str = "") -> None:
+        self.checks.append(Check(name, status, detail))
+
+
+def run(cmd: list[str], timeout: int = 20) -> tuple[int, str]:
+    try:
+        p = subprocess.run(
+            cmd, check=False, capture_output=True, text=True, timeout=timeout, cwd=ROOT
+        )
+        return p.returncode, (p.stdout or p.stderr).strip()
+    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+        return 127, str(e)
+
+
+def du_bytes(path: Path) -> int:
+    rc, out = run(["du", "-sk", str(path)], timeout=60)
+    return int(out.split()[0]) * 1024 if rc == 0 and out else 0
+
+
+def gib(n: float) -> str:
+    return f"{n / 1024**3:.2f} GiB" if n >= 1024**3 else f"{n / 1024**2:.0f} MiB"
+
+
+# ---------------------------------------------------------------- checks
+def check_host(r: Report) -> None:
+    arch = platform.machine()
+    r.add("host.arch", "PASS" if arch == "arm64" else "WARN", f"{platform.system()} {arch}")
+    rc, mem = run(["sysctl", "-n", "hw.memsize"])
+    if rc == 0:
+        r.add("host.memory", "PASS", gib(int(mem)))
+
+
+def check_tools(r: Report) -> None:
+    tools = {
+        "brew": ["brew", "--version"],
+        "uv": ["uv", "--version"],
+        "git": ["git", "--version"],
+        "docker": ["docker", "--version"],
+        "node": ["node", "--version"],
+        "ffmpeg": ["ffmpeg", "-version"],
+        "clang": ["clang", "--version"],
+        "cmake": ["cmake", "--version"],
+        "ninja": ["ninja", "--version"],
+    }
+    for name, cmd in tools.items():
+        if not shutil.which(cmd[0]):
+            r.add(f"tool.{name}", "FAIL", "not found on PATH")
+            continue
+        rc, out = run(cmd)
+        r.add(f"tool.{name}", "PASS" if rc == 0 else "FAIL", out.splitlines()[0] if out else "")
+    rc, out = run(
+        ["docker", "info", "--format", "{{.ServerVersion}} {{.OSType}}/{{.Architecture}}"]
+    )
+    if rc == 0:
+        r.add("docker.daemon", "PASS", out)
+    else:
+        r.add(
+            "docker.daemon", "WARN", "daemon not running (needed later for Ubuntu/ROS 2 containers)"
+        )
+        r.remaining.append(
+            "Start Docker Desktop, then pull ros:jazzy-ros-base (~1 GB) after a disk check."
+        )
+
+
+def check_python(r: Report) -> None:
+    v = sys.version_info
+    r.add("python.version", "PASS" if v[:2] == (3, 11) else "FAIL", platform.python_version())
+    venv = (ROOT / ".venv").resolve()
+    in_venv = Path(sys.prefix).resolve() == venv
+    r.add("python.project_venv", "PASS" if in_venv else "FAIL", sys.prefix)
+    pin = (
+        (ROOT / ".python-version").read_text().strip()
+        if (ROOT / ".python-version").exists()
+        else "?"
+    )
+    r.add("python.pin", "PASS" if pin.startswith("3.11") else "FAIL", f".python-version={pin}")
+    rc, out = run(["uv", "lock", "--check"])
+    r.add(
+        "uv.lock", "PASS" if rc == 0 else "FAIL", "lockfile up to date" if rc == 0 else out[-200:]
+    )
+
+
+def _version(mod: str) -> str:
+    m = importlib.import_module(mod)
+    return getattr(m, "__version__", getattr(m, "VERSION", "ok"))
+
+
+def check_packages(r: Report) -> None:
+    core = [
+        "numpy",
+        "scipy",
+        "anyio",
+        "httpx",
+        "websockets",
+        "tenacity",
+        "pydantic",
+        "pydantic_settings",
+        "dotenv",
+        "pytest",
+        "pytest_asyncio",
+        "robotics",
+    ]
+    for mod in core:
+        try:
+            r.add(f"pkg.core.{mod}", "PASS", str(_version(mod)))
+        except Exception as e:  # noqa: BLE001
+            r.add(f"pkg.core.{mod}", "FAIL", repr(e)[:150])
+
+    extras = {
+        "sim": ["mujoco"],
+        "unitree": ["cyclonedds", "unitree_sdk2py"],
+        "vision": ["cv2", "PIL"],
+        "voice": ["sounddevice", "soundfile"],
+    }
+    for extra, mods in extras.items():
+        for mod in mods:
+            try:
+                r.add(f"pkg.{extra}.{mod}", "PASS", str(_version(mod)))
+            except ImportError:
+                r.add(f"pkg.{extra}.{mod}", "SKIP", f"optional extra '{extra}' not installed")
+            except Exception as e:  # noqa: BLE001
+                r.add(f"pkg.{extra}.{mod}", "FAIL", repr(e)[:150])
+
+
+def check_safety_config(r: Report) -> None:
+    try:
+        from robotics.config import Settings
+
+        s = Settings()
+        ok = s.robot_mode == "sim" and s.unitree_domain_id != 0
+        r.add(
+            "safety.settings",
+            "PASS" if ok else "FAIL",
+            f"robot_mode={s.robot_mode} domain={s.unitree_domain_id}",
+        )
+    except Exception as e:  # noqa: BLE001
+        r.add("safety.settings", "FAIL", f"settings rejected: {str(e)[:150]}")
+
+
+def check_cyclonedds(r: Report) -> None:
+    home = Path(os.environ.get("CYCLONEDDS_HOME", ROOT / ".local/cyclonedds"))
+    lib = home / "lib" / "libddsc.dylib"
+    r.add("dds.c_library", "PASS" if lib.exists() else "FAIL", str(lib))
+    try:
+        import cyclonedds  # noqa: F401
+    except ImportError:
+        r.add("dds.loopback_pubsub", "SKIP", "unitree extra not installed")
+        return
+    # Must be set before the first DomainParticipant is created.
+    os.environ["CYCLONEDDS_URI"] = (ROOT / "simulation/cyclonedds_lo0.xml").as_uri()
+    try:
+        from dataclasses import dataclass as dc
+
+        from cyclonedds.domain import DomainParticipant
+        from cyclonedds.idl import IdlStruct
+        from cyclonedds.pub import DataWriter
+        from cyclonedds.sub import DataReader
+        from cyclonedds.topic import Topic
+
+        @dc
+        class VerifyPing(IdlStruct, typename="rbl_verify.Ping"):
+            n: int
+
+        dp = DomainParticipant(SIM_DOMAIN)
+        topic = Topic(dp, "rbl_verify_selftest", VerifyPing)
+        reader, writer = DataReader(dp, topic), DataWriter(dp, topic)
+        writer.write(VerifyPing(42))
+        got: list[int] = []
+        for _ in range(20):
+            got += [s.n for s in reader.take()]
+            if got:
+                break
+            time.sleep(0.05)
+        r.add(
+            "dds.loopback_pubsub",
+            "PASS" if got == [42] else "FAIL",
+            f"domain={SIM_DOMAIN} iface=lo0 received={got}",
+        )
+    except Exception as e:  # noqa: BLE001
+        r.add("dds.loopback_pubsub", "FAIL", repr(e)[:200])
+
+    try:
+        from unitree_sdk2py.core.channel import ChannelFactoryInitialize  # noqa: F401
+        from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_, LowState_  # noqa: F401
+
+        r.add(
+            "unitree.sdk_import",
+            "PASS",
+            "unitree_sdk2py + unitree_hg IDL import (no channel opened)",
+        )
+    except Exception as e:  # noqa: BLE001
+        r.add("unitree.sdk_import", "FAIL", repr(e)[:200])
+
+
+def check_mujoco(r: Report) -> None:
+    try:
+        import mujoco
+    except ImportError:
+        r.add("sim.mujoco_models", "SKIP", "sim extra not installed")
+        return
+    base = ROOT / "sdk/unitree_mujoco/unitree_robots"
+    for robot in ["g1/scene_29dof.xml", "h1/scene.xml", "h1_2/scene.xml"]:
+        f = base / robot
+        if not f.exists():
+            r.add(f"sim.load.{robot}", "FAIL", "model file missing (run scripts/fetch_sdks.sh)")
+            continue
+        try:
+            m = mujoco.MjModel.from_xml_path(str(f))
+            d = mujoco.MjData(m)
+            t0 = time.perf_counter()
+            for _ in range(500):  # passive physics: ctrl left at zero, no actuation
+                mujoco.mj_step(m, d)
+            dt = time.perf_counter() - t0
+            rtf = (500 * m.opt.timestep) / dt
+            r.add(f"sim.load.{robot}", "PASS", f"nq={m.nq} nu={m.nu} realtime_factor={rtf:.0f}x")
+        except Exception as e:  # noqa: BLE001
+            r.add(f"sim.load.{robot}", "FAIL", repr(e)[:200])
+
+
+def check_sdks(r: Report) -> None:
+    lock = ROOT / "sdk/versions.tsv"
+    if not lock.exists():
+        r.add("sdk.lock", "FAIL", "sdk/versions.tsv missing")
+        return
+    rows = [ln.split("\t") for ln in lock.read_text().splitlines()[1:] if ln.strip()]
+    for name, _url, ref, commit, _date in rows:
+        d = ROOT / "sdk" / name
+        if not (d / ".git").exists():
+            r.add(f"sdk.{name}", "FAIL", "not cloned (scripts/fetch_sdks.sh)")
+            continue
+        _rc, head = run(["git", "-C", str(d), "rev-parse", "HEAD"])
+        r.add(
+            f"sdk.{name}",
+            "PASS" if head == commit else "WARN",
+            f"{ref} @ {head[:12]}" + ("" if head == commit else f" (pinned {commit[:12]})"),
+        )
+    r.add(
+        "sdk.unitree_sdk2_native",
+        "WARN",
+        "C++ SDK ships Linux ELF libs only; build inside Ubuntu container",
+    )
+
+
+SECRET_PATTERNS = [
+    re.compile(rb"sk-(ant-|proj-)?[A-Za-z0-9_\-]{20,}"),
+    re.compile(rb"hf_[A-Za-z0-9]{30,}"),
+    re.compile(rb"AKIA[0-9A-Z]{16}"),
+    re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+]
+
+
+def check_git_and_secrets(r: Report) -> None:
+    rc, _ = run(["git", "rev-parse", "--is-inside-work-tree"])
+    r.add("git.repo", "PASS" if rc == 0 else "FAIL", str(ROOT))
+    rc, out = run(["git", "ls-files", "--cached", "--others", "--exclude-standard"])
+    files = out.splitlines() if rc == 0 else []
+    env_tracked = [
+        f
+        for f in files
+        if Path(f).name == ".env" or Path(f).name.startswith(".env.") and f != ".env.example"
+    ]
+    r.add(
+        "git.env_ignored",
+        "PASS" if not env_tracked else "FAIL",
+        "no .env files committable" if not env_tracked else f"committable: {env_tracked}",
+    )
+    rc, _ = run(["git", "check-ignore", "-q", ".env"])
+    r.add("git.env_rule", "PASS" if rc == 0 else "FAIL", ".env matched by .gitignore")
+    hits = []
+    for f in files:
+        p = ROOT / f
+        if p.is_file() and p.stat().st_size < 2_000_000:
+            data = p.read_bytes()
+            if any(pat.search(data) for pat in SECRET_PATTERNS):
+                hits.append(f)
+    r.add(
+        "git.secret_scan",
+        "PASS" if not hits else "FAIL",
+        f"{len(files)} committable files scanned" + (f"; suspicious: {hits}" if hits else ""),
+    )
+    big = [f for f in files if (ROOT / f).is_file() and (ROOT / f).stat().st_size > 5_000_000]
+    r.add("git.no_large_files", "PASS" if not big else "WARN", ", ".join(big) or "none > 5 MB")
+
+
+def check_disk(r: Report) -> None:
+    usage = shutil.disk_usage(ROOT)
+    free_gib = usage.free / 1024**3
+    r.disk = {
+        "volume_total": gib(usage.total),
+        "volume_used": gib(usage.used),
+        "volume_free": gib(usage.free),
+        "volume_used_pct": f"{usage.used / usage.total:.0%}",
+        "project_total": gib(du_bytes(ROOT)),
+        "breakdown": {
+            p: gib(du_bytes(ROOT / p))
+            for p in [".venv", "sdk", ".local", ".git", "src", "tests", "docs", "models"]
+            if (ROOT / p).exists()
+        },
+    }
+    status = "PASS" if free_gib >= MIN_FREE_GIB else "WARN"
+    r.add("disk.free", status, f"{free_gib:.1f} GiB free (threshold {MIN_FREE_GIB:.0f} GiB)")
+    if status == "WARN":
+        r.remaining.append(
+            f"Free disk space is below {MIN_FREE_GIB:.0f} GiB; clean up before Docker images."
+        )
+
+
+# ---------------------------------------------------------------- main
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--json", type=Path, help="write a JSON report to this path")
+    args = ap.parse_args()
+
+    r = Report()
+    for fn in (
+        check_host,
+        check_tools,
+        check_python,
+        check_packages,
+        check_safety_config,
+        check_cyclonedds,
+        check_mujoco,
+        check_sdks,
+        check_git_and_secrets,
+        check_disk,
+    ):
+        try:
+            fn(r)
+        except Exception as e:  # noqa: BLE001
+            r.add(fn.__name__, "FAIL", f"checker crashed: {e!r}"[:200])
+
+    r.remaining += [
+        "Ubuntu 24.04 + ROS 2 Jazzy container with rmw_cyclonedds_cpp; build unitree_ros2 msgs.",
+        "Build unitree_sdk2 (C++) inside the Ubuntu container (Linux-only binaries).",
+        "LimX Oli: limxsdk aarch64 wheel in Linux container; full humanoid-mujoco-sim needs x86_64 Linux.",
+        "AgiBot A3: separate Ubuntu 22.04 + ROS 2 Humble container (AimRT/iceoryx), if in scope.",
+        "Optional extras vision/voice are locked but not installed: `uv sync --extra vision --extra voice`.",
+    ]
+
+    icon = {"PASS": "✅", "WARN": "⚠️ ", "FAIL": "❌", "SKIP": "⏭️ "}
+    width = max(len(c.name) for c in r.checks)
+    print(f"\nEnvironment verification: {ROOT}\n" + "-" * 80)
+    for c in r.checks:
+        print(f"{icon[c.status]} {c.status:<4} {c.name:<{width}}  {c.detail}")
+    counts = {s: sum(c.status == s for c in r.checks) for s in icon}
+    print("-" * 80)
+    print("Summary: " + "  ".join(f"{k}={v}" for k, v in counts.items()))
+    print("\nDisk usage:")
+    for k, v in r.disk.items():
+        if k != "breakdown":
+            print(f"  {k:<16} {v}")
+    for k, v in r.disk.get("breakdown", {}).items():
+        print(f"    {k:<14} {v}")
+    print("\nRemaining requirements:")
+    for item in r.remaining:
+        print(f"  - {item}")
+
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(
+            json.dumps(
+                {
+                    "checks": [asdict(c) for c in r.checks],
+                    "disk": r.disk,
+                    "remaining": r.remaining,
+                    "summary": counts,
+                },
+                indent=2,
+            )
+        )
+        print(f"\nJSON report: {args.json}")
+    return 1 if counts["FAIL"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

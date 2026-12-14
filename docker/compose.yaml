@@ -1,0 +1,29 @@
+# Persistent ROS 2 Jazzy dev container. Use via scripts/jazzy.sh (build|up|shell|verify|down).
+name: rbl
+
+services:
+  jazzy:
+    build:
+      context: ./jazzy
+      platforms: [linux/arm64]
+    image: rbl/jazzy-dev:0.1
+    container_name: rbl-jazzy
+    platform: linux/arm64
+    # Simulation-only: no network interfaces except loopback, so there is no route to any robot.
+    # All DDS traffic stays inside this container.
+    network_mode: none
+    restart: unless-stopped
+    init: true
+    shm_size: 512m
+    working_dir: /ws
+    environment:
+      ROBOT_MODE: sim
+      ROS_DOMAIN_ID: "1"
+    volumes:
+      # Project mounted READ-ONLY: the container cannot alter the macOS .venv, sdk/ or sources.
+      - ..:/ws:ro
+      # Persistent build outputs (Unitree SDK install, colcon build/install/log).
+      - rbl_jazzy_opt:/opt/rbl
+
+volumes:
+  rbl_jazzy_opt:

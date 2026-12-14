@@ -23,7 +23,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SIM_DOMAIN = 1
-MIN_FREE_GIB = 10.0
+MIN_FREE_GIB = 10.0  # below this: warn
+STOP_FREE_GIB = 6.0  # below this: fail, no further large downloads
 
 
 @dataclass
@@ -95,12 +96,8 @@ def check_tools(r: Report) -> None:
     if rc == 0:
         r.add("docker.daemon", "PASS", out)
     else:
-        r.add(
-            "docker.daemon", "WARN", "daemon not running (needed later for Ubuntu/ROS 2 containers)"
-        )
-        r.remaining.append(
-            "Start Docker Desktop, then pull ros:jazzy-ros-base (~1 GB) after a disk check."
-        )
+        r.add("docker.daemon", "WARN", "daemon not running (needed for the ROS 2 Jazzy container)")
+        r.remaining.append("Start Docker Desktop and the container: `scripts/jazzy.sh up`.")
 
 
 def check_python(r: Report) -> None:
@@ -277,8 +274,8 @@ def check_sdks(r: Report) -> None:
         )
     r.add(
         "sdk.unitree_sdk2_native",
-        "WARN",
-        "C++ SDK ships Linux ELF libs only; build inside Ubuntu container",
+        "SKIP",
+        "not supported on macOS (Linux ELF libs); built in rbl-jazzy, see jazzy.*",
     )
 
 
@@ -338,22 +335,116 @@ def check_disk(r: Report) -> None:
             if (ROOT / p).exists()
         },
     }
-    status = "PASS" if free_gib >= MIN_FREE_GIB else "WARN"
-    r.add("disk.free", status, f"{free_gib:.1f} GiB free (threshold {MIN_FREE_GIB:.0f} GiB)")
-    if status == "WARN":
+    raw = Path.home() / "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+    if raw.exists():  # sparse file: report blocks actually allocated
+        r.disk["docker_vm_disk_actual"] = gib(raw.stat().st_blocks * 512)
+    if free_gib >= MIN_FREE_GIB:
+        status = "PASS"
+    elif free_gib >= STOP_FREE_GIB:
+        status = "WARN"
+    else:
+        status = "FAIL"
+    r.add(
+        "disk.free",
+        status,
+        f"{free_gib:.1f} GiB free (warn < {MIN_FREE_GIB:.0f}, stop large downloads < "
+        f"{STOP_FREE_GIB:.0f} GiB)",
+    )
+    if status != "PASS":
         r.remaining.append(
-            f"Free disk space is below {MIN_FREE_GIB:.0f} GiB; clean up before Docker images."
+            f"Free disk is {free_gib:.1f} GiB. No large downloads below {STOP_FREE_GIB:.0f} GiB; "
+            "free space before adding Humble/x86 environments."
         )
+
+
+JAZZY_CTR = "rbl-jazzy"
+JAZZY_IMAGE = "rbl/jazzy-dev:0.1"
+JAZZY_BASE_DIGEST = "sha256:c7f97b40c5f31c00622bad14535a1fda6cc4d650f3c4c1b21e898cb68e68f75c"
+
+
+def check_jazzy_container(r: Report, run_selftest: bool = True) -> None:
+    rc, _ = run(["docker", "info"])
+    if rc != 0:
+        r.add("jazzy.container", "WARN", "Docker daemon not running: `scripts/jazzy.sh up`")
+        return
+    rc, out = run(["docker", "image", "inspect", JAZZY_IMAGE, "--format", "{{.Architecture}}"])
+    r.add(
+        "jazzy.image",
+        "PASS" if rc == 0 and out == "arm64" else "FAIL",
+        f"{JAZZY_IMAGE} arch={out if rc == 0 else 'missing'}",
+    )
+    dockerfile = (ROOT / "docker/jazzy/Dockerfile").read_text()
+    r.add(
+        "jazzy.base_pinned",
+        "PASS" if JAZZY_BASE_DIGEST in dockerfile else "WARN",
+        f"ros:jazzy-ros-base@{JAZZY_BASE_DIGEST[:19]}…",
+    )
+    fmt = "{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.HostConfig.RestartPolicy.Name}}"
+    rc, out = run(["docker", "inspect", JAZZY_CTR, "--format", fmt])
+    if rc != 0:
+        r.add("jazzy.container", "WARN", "container missing: `scripts/jazzy.sh up`")
+        return
+    running, netmode, restart = out.split("|")
+    r.add(
+        "jazzy.container",
+        "PASS" if running == "true" else "WARN",
+        f"{JAZZY_CTR} running={running} restart={restart}",
+    )
+    r.add(
+        "jazzy.network_none",
+        "PASS" if netmode == "none" else "FAIL",
+        f"network_mode={netmode} (no route to physical robots)",
+    )
+    if running != "true":
+        r.remaining.append("Start the Jazzy container: `scripts/jazzy.sh up`.")
+        return
+    rc, _ = run(["docker", "exec", JAZZY_CTR, "sh", "-c", "touch /ws/.rw_probe"])
+    r.add(
+        "jazzy.repo_readonly",
+        "PASS" if rc != 0 else "FAIL",
+        "/ws mounted read-only (macOS .venv/sdk protected)",
+    )
+    artifacts = {
+        "jazzy.unitree_sdk2_built": "/opt/rbl/unitree_sdk2/lib/libunitree_sdk2.a",
+        "jazzy.interop_probe_built": "/opt/rbl/build/interop/rbl_lowstate_probe",
+        "jazzy.unitree_ros2_built": "/opt/rbl/colcon/install/unitree_hg/share/unitree_hg/package.xml",
+    }
+    for name, path in artifacts.items():
+        rc, _ = run(["docker", "exec", JAZZY_CTR, "test", "-e", path])
+        r.add(name, "PASS" if rc == 0 else "FAIL", path if rc == 0 else "missing: build-ws")
+    if not run_selftest:
+        r.add("jazzy.selftest", "SKIP", "--no-selftest")
+        return
+    rc, out = run(
+        [
+            "docker",
+            "exec",
+            JAZZY_CTR,
+            "bash",
+            "-c",
+            "source /etc/rbl/rbl_env.sh && python3 /ws/docker/jazzy/ros2_selftest.py",
+        ],
+        timeout=300,
+    )
+    try:
+        report = json.loads(out.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        r.add("jazzy.selftest", "FAIL", f"no JSON summary (rc={rc}): {out[-200:]}")
+        return
+    for res in report["results"]:
+        r.add(f"jazzy.{res['name']}", res["status"], res["detail"])
 
 
 # ---------------------------------------------------------------- main
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", type=Path, help="write a JSON report to this path")
+    ap.add_argument("--no-container", action="store_true", help="skip ROS 2 Jazzy container checks")
+    ap.add_argument("--no-selftest", action="store_true", help="skip in-container ROS 2 self-test")
     args = ap.parse_args()
 
     r = Report()
-    for fn in (
+    checks = [
         check_host,
         check_tools,
         check_python,
@@ -363,19 +454,30 @@ def main() -> int:
         check_mujoco,
         check_sdks,
         check_git_and_secrets,
-        check_disk,
-    ):
+    ]
+    if not args.no_container:
+        checks.append(lambda rep: check_jazzy_container(rep, run_selftest=not args.no_selftest))
+    checks.append(check_disk)
+    for fn in checks:
         try:
             fn(r)
         except Exception as e:  # noqa: BLE001
-            r.add(fn.__name__, "FAIL", f"checker crashed: {e!r}"[:200])
+            r.add(getattr(fn, "__name__", "check"), "FAIL", f"checker crashed: {e!r}"[:200])
 
     r.remaining += [
-        "Ubuntu 24.04 + ROS 2 Jazzy container with rmw_cyclonedds_cpp; build unitree_ros2 msgs.",
-        "Build unitree_sdk2 (C++) inside the Ubuntu container (Linux-only binaries).",
-        "LimX Oli: limxsdk aarch64 wheel in Linux container; full humanoid-mujoco-sim needs x86_64 Linux.",
-        "AgiBot A3: separate Ubuntu 22.04 + ROS 2 Humble container (AimRT/iceoryx), if in scope.",
-        "Optional extras vision/voice are locked but not installed: `uv sync --extra vision --extra voice`.",
+        (
+            "LimX Oli: not installed (by request). Needs Ubuntu 22.04 + ROS 2 Humble; full sim is "
+            "x86_64-only. See docs/VENDOR_SETUP.md."
+        ),
+        (
+            "AgiBot A3: not installed (by request). Needs Ubuntu 22.04 + ROS 2 Humble + Rust; "
+            "pins mujoco-core 4.0.1; SONIC controller is x86. See docs/VENDOR_SETUP.md."
+        ),
+        "unitree_mujoco C++ simulator not built (Linux GUI); use the Python sim on macOS.",
+        (
+            "Optional extras vision/voice are locked but not installed: "
+            "`uv sync --extra sim --extra unitree --extra vision --extra voice`."
+        ),
     ]
 
     icon = {"PASS": "✅", "WARN": "⚠️ ", "FAIL": "❌", "SKIP": "⏭️ "}

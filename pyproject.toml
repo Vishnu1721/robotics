@@ -27,6 +27,10 @@ dependencies = [
 sim = [
     "mujoco>=3.2",
 ]
+# Plotting for practice exercises (forward kinematics, control tracking plots).
+viz = [
+    "matplotlib>=3.9",
+]
 # Vision. Uses opencv-python (not -headless) to match unitree_sdk2py's own dependency.
 vision = [
     "opencv-python>=4.10",
@@ -67,6 +71,7 @@ build-backend = "uv_build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra"

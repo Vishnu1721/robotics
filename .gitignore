@@ -42,6 +42,7 @@ models/*
 
 # --- Simulation / media outputs ---
 simulation/outputs/
+practice/**/output/
 *.mp4
 *.mov
 *.wav

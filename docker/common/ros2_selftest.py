@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""ROS 2 Jazzy + Cyclone DDS self-test. Runs INSIDE the rbl-jazzy container.
+"""ROS 2 + Cyclone DDS self-test. Runs INSIDE rbl-jazzy or rbl-humble (Python >= 3.10).
 
-    docker exec rbl-jazzy bash -lc 'source /etc/rbl/rbl_env.sh && python3 /ws/docker/jazzy/ros2_selftest.py'
+    docker exec rbl-humble bash -lc 'source /etc/rbl/rbl_env.sh && python3 /ws/docker/common/ros2_selftest.py'
 
 Checks (all on DDS domain 1, loopback only, simulation-only):
   safety       container has no network except loopback; ROS_DOMAIN_ID != 0
@@ -12,7 +12,7 @@ Checks (all on DDS domain 1, loopback only, simulation-only):
   action       Python action client ↔ Python action server in a separate process (Fibonacci)
   unitree msgs unitree_go / unitree_hg / unitree_api Python + C++ typesupport present
   interop      unitree_sdk2 C++ (bundled CycloneDDS 0.10.2) publishes a synthetic LowState_
-               (state only, never LowCmd) → ROS 2 Jazzy subscriber receives /lowstate
+               (state only, never LowCmd) → ROS 2 subscriber receives /lowstate
 
 Last stdout line is a JSON summary. Exit code 1 if any check fails.
 """
@@ -61,6 +61,19 @@ def env_without_ros_libs() -> dict:
     env = os.environ.copy()
     env.pop("LD_LIBRARY_PATH", None)
     return env
+
+
+def cli_lists(kind: str, name: str) -> tuple[bool, str]:
+    """`ros2 <kind> list` (the CLI you'd use while debugging) contains `name`?
+
+    `--no-daemon` avoids a stale ros2 daemon cache; `ros2 action list` doesn't accept it.
+    """
+    cmd = ["ros2", kind, "list"] + ([] if kind == "action" else ["--no-daemon"])
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+    return (
+        name in r.stdout.split(),
+        f"ros2 {kind} list → {name} {'found' if name in r.stdout.split() else 'MISSING'}",
+    )
 
 
 # ------------------------------------------------------------------ action server role
@@ -149,6 +162,8 @@ def main() -> int:
     record("pubsub.cpp_to_py", ok, f"received {len(got)} msgs, last={got[-1] if got else None!r}")
     names = node.get_node_names()
     record("nodes.discovery", "talker" in names, f"nodes={sorted(names)}")
+    record("cli.topic_list", *cli_lists("topic", "/chatter"))
+    record("cli.node_list", *cli_lists("node", "/talker"))
     stop(talker)
     node.destroy_subscription(sub)
 
@@ -180,6 +195,7 @@ def main() -> int:
         spin_until(node, fut.done, 10)
         res = fut.result().sum if fut.done() and fut.result() else None
         record("service.add_two_ints", res == 5, f"2 + 3 = {res}")
+        record("cli.service_list", *cli_lists("service", "/add_two_ints"))
     else:
         record("service.add_two_ints", False, "service not available")
     stop(server)
@@ -192,6 +208,7 @@ def main() -> int:
     ac = ActionClient(node, Fibonacci, "rbl_fibonacci")
     feedback: list[list[int]] = []
     if ac.wait_for_server(timeout_sec=15):
+        record("cli.action_list", *cli_lists("action", "/rbl_fibonacci"))
         gfut = ac.send_goal_async(
             Fibonacci.Goal(order=6),
             feedback_callback=lambda f: feedback.append(list(f.feedback.sequence)),
@@ -239,7 +256,7 @@ def main() -> int:
         "ros2 interface show unitree_hg/msg/LowState",
     )
 
-    # ---- interop: unitree_sdk2 C++ (CycloneDDS 0.10.2) → ROS 2 Jazzy (CycloneDDS 0.10.5)
+    # ---- interop: unitree_sdk2 C++ (CycloneDDS 0.10.2) → ROS 2 (Jazzy 0.10.5 / Humble 0.10.x)
     if not Path(PROBE).exists():
         record("interop.unitree_sdk2_to_ros2", None, "probe not built (build_workspace.sh interop)")
     else:

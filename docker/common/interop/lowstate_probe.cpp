@@ -1,5 +1,5 @@
 // Interop probe: publishes a SYNTHETIC unitree_hg LowState_ (robot *state*, not a command) on
-// DDS domain 1 so a ROS 2 Jazzy node can verify it receives /lowstate.
+// DDS domain 1 so a ROS 2 node (Jazzy or Humble) can verify it receives /lowstate.
 // Safety: refuses domain 0 (real robots) and never creates a LowCmd publisher.
 #include <unitree/idl/hg/LowState_.hpp>
 #include <unitree/robot/channel/channel_publisher.hpp>

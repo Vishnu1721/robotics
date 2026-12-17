@@ -1,29 +1,49 @@
-# Persistent ROS 2 Jazzy dev container. Use via scripts/jazzy.sh (build|up|shell|verify|down).
+# Persistent ROS 2 dev containers. Use via scripts/rosdev.sh <jazzy|humble> <command>
+# (scripts/jazzy.sh is kept as a shortcut for `rosdev.sh jazzy`).
+# Always name the service when starting one, e.g. `docker compose -f docker/compose.yaml up -d humble`,
+# so you don't start both containers when you only need one.
 name: rbl
+
+x-ros-common: &ros-common
+  platform: linux/arm64
+  # Simulation-only: no network interfaces except loopback, so there is no route to any robot.
+  # All DDS traffic stays inside the container.
+  network_mode: none
+  restart: unless-stopped
+  init: true
+  shm_size: 512m
+  working_dir: /ws
+  environment:
+    ROBOT_MODE: sim
+    ROS_DOMAIN_ID: "1"
 
 services:
   jazzy:
+    <<: *ros-common
     build:
-      context: ./jazzy
+      context: .
+      dockerfile: jazzy/Dockerfile
       platforms: [linux/arm64]
     image: rbl/jazzy-dev:0.1
     container_name: rbl-jazzy
-    platform: linux/arm64
-    # Simulation-only: no network interfaces except loopback, so there is no route to any robot.
-    # All DDS traffic stays inside this container.
-    network_mode: none
-    restart: unless-stopped
-    init: true
-    shm_size: 512m
-    working_dir: /ws
-    environment:
-      ROBOT_MODE: sim
-      ROS_DOMAIN_ID: "1"
     volumes:
       # Project mounted READ-ONLY: the container cannot alter the macOS .venv, sdk/ or sources.
       - ..:/ws:ro
       # Persistent build outputs (Unitree SDK install, colcon build/install/log).
       - rbl_jazzy_opt:/opt/rbl
 
+  humble:
+    <<: *ros-common
+    build:
+      context: .
+      dockerfile: humble/Dockerfile
+      platforms: [linux/arm64]
+    image: rbl/humble-dev:0.1
+    container_name: rbl-humble
+    volumes:
+      - ..:/ws:ro
+      - rbl_humble_opt:/opt/rbl
+
 volumes:
   rbl_jazzy_opt:
+  rbl_humble_opt:

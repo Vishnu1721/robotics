@@ -1,4 +1,5 @@
 # RB Labs hackathon: Ubuntu 24.04 + ROS 2 Jazzy dev image (arm64), simulation-only.
+# Build context: docker/ (shared files live in docker/common/).
 # Base pinned by digest (ros:jazzy-ros-base, linux/arm64, pulled 2026-12-14).
 FROM ros:jazzy-ros-base@sha256:c7f97b40c5f31c00622bad14535a1fda6cc4d650f3c4c1b21e898cb68e68f75c
 
@@ -17,8 +18,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         iproute2 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY cyclonedds_lo.xml /etc/rbl/cyclonedds_lo.xml
-COPY rbl_env.sh /etc/rbl/rbl_env.sh
+COPY common/cyclonedds_lo.xml /etc/rbl/cyclonedds_lo.xml
+COPY common/rbl_env.sh /etc/rbl/rbl_env.sh
 
 # Simulation-only defaults (also enforced by compose: network_mode none).
 ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \

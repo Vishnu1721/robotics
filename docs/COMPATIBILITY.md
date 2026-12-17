@@ -36,13 +36,13 @@ later). Everything stays **simulation-only** until hardware use is explicitly ap
      named volume `rbl_jazzy_opt` → `/opt/rbl`. `restart: unless-stopped`.
    - Env: `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, `ROS_DOMAIN_ID=1`,
      `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `CYCLONEDDS_URI=/etc/rbl/cyclonedds_lo.xml`.
-2. **`rbl-humble`** (not created; see VENDOR_SETUP.md): Ubuntu 22.04 + Humble for AgiBot A3 / LimX.
+2. **`rbl-humble`**: ✅ **built and verified 2026-12-17** (Ubuntu 22.04.5 + Humble). See [HACKATHON_SETUP.md](HACKATHON_SETUP.md).
 3. **x86_64 Linux machine** (only if LimX's full `humanoid-mujoco-sim` or AgiBot SONIC is required).
 
 Don't add a GUI desktop image (`osrf/ros:jazzy-desktop` is 3 GB+) unless RViz is really needed;
 prefer headless + MuJoCo viewer on macOS.
 
-### Verified in `rbl-jazzy` (`scripts/jazzy.sh selftest`)
+### Verified in `rbl-jazzy` (`scripts/rosdev.sh jazzy selftest`; Humble: see HACKATHON_SETUP.md)
 Nodes/discovery, C++→Python and Python→C++ pub/sub, service (C++ server), action (separate-process
 server with feedback), unitree_go/hg/api message typesupport, and **unitree_sdk2 C++ (Cyclone 0.10.2)
 → ROS 2 Jazzy (Cyclone 0.10.5) interop** on `/lowstate` (synthetic state, never LowCmd).

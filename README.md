@@ -6,6 +6,8 @@ Environment-only workspace for the RB Labs humanoid robotics hackathon.
 - Host: macOS arm64 (Apple Silicon), Python **3.11** via `uv` (project-local `.venv`).
 - Linux-only pieces (ROS 2, Unitree C++ SDK) run in two Ubuntu containers: **`rbl-humble`**
   (22.04 + Humble, Unitree's recommended distro) and `rbl-jazzy` (24.04 + Jazzy).
+- **Main project:** Multimodal Humanoid AI Assistant in `assistant/`: `uv run python -m assistant demo`.
+  See [`docs/HACKATHON_UPDATE.md`](docs/HACKATHON_UPDATE.md).
 - **Hackathon day:** start with [`docs/HACKATHON_SETUP.md`](docs/HACKATHON_SETUP.md) and
   `scripts/hackathon.sh` (check · up · verify · selftest · sim · test · shell).
 
@@ -13,6 +15,7 @@ Environment-only workspace for the RB Labs humanoid robotics hackathon.
 
 | Path | Contents |
 |---|---|
+| `assistant/` | Multimodal assistant: registry, robot control, brain (LLM/rules), vision, voice, demo |
 | `src/robotics/` | Project package: sim-only settings, `unitree_compat` (macOS shims + safe DDS init) |
 | `sdk/` | Vendor SDK clones (gitignored; pinned in `sdk/versions.tsv`) |
 | `simulation/` | Sim configs (e.g. `cyclonedds_lo0.xml`, loopback-only DDS) |
